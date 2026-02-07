@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>🎆 粒子烟花模拟器</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #0a0a1a;
+      overflow: hidden;
+      cursor: crosshair;
+      font-family: 'Segoe UI', sans-serif;
+    }
+    canvas { display: block; }
+    #info {
+      position: fixed;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      color: rgba(255,255,255,0.6);
+      font-size: 14px;
+      pointer-events: none;
+      text-align: center;
+      text-shadow: 0 0 10px rgba(0,0,0,0.8);
+      transition: opacity 2s;
+    }
+    #stats {
+      position: fixed;
+      bottom: 16px;
+      right: 16px;
+      color: rgba(255,255,255,0.4);
+      font-size: 12px;
+      pointer-events: none;
+      text-align: right;
+      font-family: 'Consolas', monospace;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+  <div id="info">✨ 点击屏幕发射烟花 | 按住拖动连续发射 | 按 <kbd>Space</kbd> 自动模式</div>
+  <div id="stats"></div>
+
+  <script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const info = document.getElementById('info');
+    const stats = document.getElementById('stats');
+
+    let W, H;
+    function resize() {
+      W = canvas.width = window.innerWidth;
+      H = canvas.height = window.innerHeight;
+    }
+    resize();
+    window.addEventListener('resize', resize);
+
+    // ---- 工具函数 ----
+    const rand = (min, max) => Math.random() * (max - min) + min;
+    const randInt = (min, max) => Math.floor(rand(min, max + 1));
+
+    function hslToString(h, s, l, a = 1) {
+      return `hsla(${h}, ${s}%, ${l}%, ${a})`;
+    }
+
+    // ---- 粒子类 ----
+    class Particle {
+      constructor(x, y, vx, vy, hue, size, life, gravity, friction, type) {
+        this.x = x;
+        this.y = y;
+        this.vx = vx;
+        this.vy = vy;
+        this.hue = hue;
+        this.size = size;
+        this.life = life;
+        this.maxLife = life;
+        this.gravity = gravity;
+        this.friction = friction;
+        this.type = type; // 'trail' | 'spark' | 'glitter' | 'ring'
+        this.alpha = 1;
+        this.decay = 1 / life;
+      }
+
+      update() {
+        this.vx *= this.friction;
+        this.vy *= this.friction;
+        this.vy += this.gravity;
+        this.x += this.vx;
+        this.y += this.vy;
+        this.life--;
+        this.alpha = Math.max(0, this.life / this.maxLife);
+        return this.life > 0;
+      }
+
+      draw(ctx) {
+        const a = this.alpha;
+        if (a <= 0) return;
+
+        ctx.save();
+        if (this.type === 'trail') {
+          ctx.globalAlpha = a * 0.6;
+          ctx.fillStyle = hslToString(this.hue, 80, 60);
+          ctx.beginPath();
+          ctx.arc(this.x, this.y, this.size * a, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (this.type === 'spark') {
+          const glow = this.size * 2;
+          const gradient = ctx.createRadialGradient(this.x, this.y, 0, this.x, this.y, glow);
+          gradient.addColorStop(0, hslToString(this.hue, 100, 70, a));
+          gradient.addColorStop(0.4, hslToString(this.hue, 90, 55, a * 0.6));
+          gradient.addColorStop(1, hslToString(this.hue, 80, 40, 0));
+          ctx.fillStyle = gradient;
+          ctx.beginPath();
+          ctx.arc(this.x, this.y, glow, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (this.type === 'glitter') {
+          ctx.globalAlpha = a * (0.5 + Math.random() * 0.5);
+          ctx.fillStyle = hslToString(this.hue + rand(-20, 20), 60, 80);
+          ctx.beginPath();
+          ctx.arc(this.x, this.y, this.size * a * 0.8, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (this.type === 'ring') {
+          ctx.globalAlpha = a * 0.8;
+          ctx.strokeStyle = hslToString(this.hue, 90, 65, a);
+          ctx.lineWidth = this.size * a;
+          ctx.beginPath();
+          ctx.arc(this.x, this.y, 2, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+
+    // ---- 烟花火箭类 ----
+    class Rocket {
+      constructor(sx, sy, tx, ty) {
+        this.x = sx;
+        this.y = sy;
+        this.tx = tx;
+        this.ty = ty;
+        const dx = tx - sx;
+        const dy = ty - sy;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        const speed = rand(8, 14);
+        this.vx = (dx / dist) * speed;
+        this.vy = (dy / dist) * speed;
+        this.hue = rand(0, 360);
+        this.trail = [];
+        this.alive = true;
+        this.distTotal = dist;
+        this.distTraveled = 0;
+      }
+
+      update() {
+        const prevX = this.x;
+        const prevY = this.y;
+        this.x += this.vx;
+        this.y += this.vy;
+        const dx = this.x - prevX;
+        const dy = this.y - prevY;
+        this.distTraveled += Math.sqrt(dx * dx + dy * dy);
+
+        // 尾迹粒子
+        particles.push(new Particle(
+          this.x, this.y,
+          rand(-0.5, 0.5), rand(-0.5, 0.5),
+          this.hue, rand(1, 2.5), randInt(15, 30),
+          0.02, 0.98, 'trail'
+        ));
+
+        if (this.distTraveled >= this.distTotal * 0.9) {
+          this.explode();
+          this.alive = false;
+        }
+      }
+
+      explode() {
+        totalExplosions++;
+        const pattern = randInt(0, 4);
+        const count = randInt(60, 140);
+        const hue = this.hue;
+        const x = this.x;
+        const y = this.y;
+
+        if (pattern === 0) {
+          // 球形爆炸
+          for (let i = 0; i < count; i++) {
+            const angle = rand(0, Math.PI * 2);
+            const speed = rand(1, 7);
+            particles.push(new Particle(
+              x, y,
+              Math.cos(angle) * speed,
+              Math.sin(angle) * speed,
+              hue + rand(-30, 30), rand(1.5, 3.5), randInt(40, 80),
+              0.03, 0.97, 'spark'
+            ));
+          }
+        } else if (pattern === 1) {
+          // 双色环形
+          for (let i = 0; i < count; i++) {
+            const angle = rand(0, Math.PI * 2);
+            const speed = rand(2, 5);
+            const isInner = i % 2 === 0;
+            const s = isInner ? speed * 0.5 : speed;
+            const h = isInner ? hue + 120 : hue;
+            particles.push(new Particle(
+              x, y,
+              Math.cos(angle) * s,
+              Math.sin(angle) * s,
+              h, rand(1.5, 3), randInt(50, 90),
+              0.025, 0.975, 'spark'
+            ));
+          }
+        } else if (pattern === 2) {
+          // 闪光瀑布
+          for (let i = 0; i < count; i++) {
+            const angle = rand(0, Math.PI * 2);
+            const speed = rand(1, 6);
+            particles.push(new Particle(
+              x, y,
+              Math.cos(angle) * speed,
+              Math.sin(angle) * speed * 0.5 - 1,
+              hue + rand(-10, 10), rand(1, 2.5), randInt(60, 120),
+              0.06, 0.96, 'glitter'
+            ));
+          }
+        } else if (pattern === 3) {
+          // 心形
+          for (let i = 0; i < count; i++) {
+            const t = rand(0, Math.PI * 2);
+            const scale = rand(3, 5);
+            const hx = scale * (16 * Math.pow(Math.sin(t), 3));
+            const hy = -scale * (13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t));
+            particles.push(new Particle(
+              x, y,
+              hx * 0.08 + rand(-0.3, 0.3),
+              hy * 0.08 + rand(-0.3, 0.3),
+              hue + rand(-15, 15), rand(1.5, 3), randInt(50, 90),
+              0.02, 0.975, 'spark'
+            ));
+          }
+        } else {
+          // 环状 + 核心
+          for (let i = 0; i < count * 0.6; i++) {
+            const angle = rand(0, Math.PI * 2);
+            const speed = rand(4, 6);
+            particles.push(new Particle(
+              x, y,
+              Math.cos(angle) * speed,
+              Math.sin(angle) * speed,
+              hue, rand(1, 2), randInt(40, 60),
+              0.03, 0.97, 'ring'
+            ));
+          }
+          for (let i = 0; i < count * 0.4; i++) {
+            const angle = rand(0, Math.PI * 2);
+            const speed = rand(0.5, 2.5);
+            particles.push(new Particle(
+              x, y,
+              Math.cos(angle) * speed,
+              Math.sin(angle) * speed,
+              hue + 60, rand(2, 4), randInt(50, 90),
+              0.03, 0.97, 'spark'
+            ));
+          }
+        }
+      }
+
+      draw(ctx) {
+        ctx.save();
+        ctx.globalAlpha = 0.9;
+        ctx.fillStyle = hslToString(this.hue, 100, 75);
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // ---- 状态 ----
+    let particles = [];
+    let rockets = [];
+    let autoMode = false;
+    let autoTimer = 0;
+    let mouseDown = false;
+    let mouseX = 0, mouseY = 0;
+    let totalExplosions = 0;
+    let frameCount = 0;
+
+    function launchRocket(tx, ty) {
+      const sx = rand(W * 0.2, W * 0.8);
+      const sy = H;
+      rockets.push(new Rocket(sx, sy, tx, ty));
+    }
+
+    // ---- 事件 ----
+    canvas.addEventListener('mousedown', e => {
+      mouseDown = true;
+      mouseX = e.clientX;
+      mouseY = e.clientY;
+      launchRocket(e.clientX, e.clientY);
+    });
+    canvas.addEventListener('mousemove', e => {
+      mouseX = e.clientX;
+      mouseY = e.clientY;
+    });
+    canvas.addEventListener('mouseup', () => mouseDown = false);
+
+    canvas.addEventListener('touchstart', e => {
+      e.preventDefault();
+      const t = e.touches[0];
+      launchRocket(t.clientX, t.clientY);
+    }, { passive: false });
+
+    document.addEventListener('keydown', e => {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        autoMode = !autoMode;
+        info.textContent = autoMode ? '🎇 自动模式开启 | 按 Space 关闭' : '✨ 点击屏幕发射烟花 | 按 Space 自动模式';
+      }
+    });
+
+    // 3秒后渐隐提示
+    setTimeout(() => { info.style.opacity = '0'; }, 5000);
+
+    // ---- 主循环 ----
+    function animate() {
+      requestAnimationFrame(animate);
+      frameCount++;
+
+      // 半透明黑色覆盖产生拖尾效果
+      ctx.fillStyle = 'rgba(10, 10, 26, 0.15)';
+      ctx.fillRect(0, 0, W, H);
+
+      // 星空背景（每帧少量闪烁）
+      if (frameCount % 3 === 0) {
+        for (let i = 0; i < 2; i++) {
+          const sx = rand(0, W);
+          const sy = rand(0, H * 0.6);
+          const brightness = rand(0.2, 0.6);
+          ctx.fillStyle = `rgba(255, 255, 255, ${brightness})`;
+          ctx.beginPath();
+          ctx.arc(sx, sy, rand(0.3, 1), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // 自动模式
+      if (autoMode) {
+        autoTimer++;
+        if (autoTimer % 25 === 0) {
+          launchRocket(rand(W * 0.1, W * 0.9), rand(H * 0.1, H * 0.5));
+        }
+        if (autoTimer % 40 === 0) {
+          launchRocket(rand(W * 0.1, W * 0.9), rand(H * 0.15, H * 0.45));
+        }
+      }
+
+      // 按住鼠标连续发射
+      if (mouseDown && frameCount % 8 === 0) {
+        launchRocket(mouseX + rand(-30, 30), mouseY + rand(-30, 30));
+      }
+
+      // 更新火箭
+      rockets = rockets.filter(r => {
+        r.update();
+        if (r.alive) r.draw(ctx);
+        return r.alive;
+      });
+
+      // 更新粒子
+      particles = particles.filter(p => {
+        const alive = p.update();
+        if (alive) p.draw(ctx);
+        return alive;
+      });
+
+      // 统计
+      if (frameCount % 10 === 0) {
+        stats.textContent =
+          `粒子: ${particles.length}\n火箭: ${rockets.length}\n爆炸: ${totalExplosions}`;
+      }
+    }
+
+    animate();
+  </script>
+</body>
+</html>
